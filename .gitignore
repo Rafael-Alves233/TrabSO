@@ -1,0 +1,9 @@
+
+build/
+*.o
+trabSO
+*pdf
+log_execucao_minikernel.txt
+core
+core.*
+vgcore.*
