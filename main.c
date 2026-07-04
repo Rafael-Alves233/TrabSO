@@ -113,10 +113,12 @@ static int executa_kernel(PCB *processes, int process_count,
      * Guard rail temporario desta etapa: impede que uma politica ainda nao
      * implementada crie threads que ficariam bloqueadas.
      */
-    if ((policy != POLICY_FCFS && policy != POLICY_ROUND_ROBIN) ||
+    if ((policy != POLICY_FCFS &&
+         policy != POLICY_ROUND_ROBIN &&
+         policy != POLICY_PRIORITY_PREEMPTIVE) ||
         CPU_COUNT != 1) {
         adiciona_log(log,
-                   "[ERRO] Esta etapa implementa apenas FCFS/RR "
+                   "[ERRO] Esta etapa implementa apenas FCFS/RR/PRIORITY "
                    "monoprocessador\n");
         return -1;
     }

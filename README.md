@@ -27,9 +27,9 @@ Toda a saida e escrita em `log_execucao_minikernel.txt`.
 
 ## Estado atual
 
-Nesta versao, a base modular esta criada e as politicas FCFS e Round Robin
-monoprocessador estao funcionais. Prioridade preemptiva e multiprocessador
-serao evoluidos nas proximas etapas.
+Nesta versao, a base modular esta criada e as politicas FCFS, Round Robin e
+Prioridade Preemptiva monoprocessador estao funcionais. A versao
+multiprocessador sera evoluida nas proximas etapas.
 
 ## Estrutura
 

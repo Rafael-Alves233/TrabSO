@@ -178,7 +178,14 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
         return NULL;
     }
 
-    PCB *pcb = remove_inicio_fila_prontos(&context->ready_queue);
+    PCB *pcb = NULL;
+
+    if (context->policy == POLICY_PRIORITY_PREEMPTIVE) {
+        pcb = remove_maior_prioridade_fila_prontos(&context->ready_queue);
+    } else {
+        pcb = remove_inicio_fila_prontos(&context->ready_queue);
+    }
+
     if (pcb != NULL) {
         context->running_processes++;
     }
@@ -230,8 +237,8 @@ static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb)
     finaliza_execucao_processo(context);
 }
 
-static bool aguarda_quantum_round_robin(SchedulerContext *context, PCB *pcb,
-                                         int start_remaining)
+static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
+                                     int start_remaining)
 {
     long quantum_start = relogio_agora_ms(context->clock);
     int target_work = start_remaining;
@@ -300,7 +307,7 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb)
     }
 
     bool finished =
-        aguarda_quantum_round_robin(context, pcb, start_remaining);
+        aguarda_quantum_processo(context, pcb, start_remaining);
 
     pthread_mutex_lock(&pcb->mutex);
 
@@ -335,16 +342,91 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb)
     }
 }
 
+static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb)
+{
+    bool logou_execucao = false;
+
+    while (true) {
+        int start_remaining = 0;
+        bool finished = false;
+
+        pthread_mutex_lock(&pcb->mutex);
+
+        if (pcb->state != FINISHED) {
+            pcb->state = RUNNING;
+            start_remaining = pcb->remaining_time;
+
+            if (!logou_execucao) {
+                adiciona_log(context->log,
+                             "[PRIORITY] Executando processo PID %d "
+                             "prioridade %d \n",
+                             pcb->pid, pcb->priority);
+                logou_execucao = true;
+            }
+
+            pthread_cond_broadcast(&pcb->cv);
+        }
+
+        pthread_mutex_unlock(&pcb->mutex);
+
+        if (start_remaining <= 0) {
+            finished = true;
+        } else {
+            finished = aguarda_quantum_processo(context, pcb, start_remaining);
+        }
+
+        pthread_mutex_lock(&pcb->mutex);
+
+        if (pcb->state == FINISHED || pcb->remaining_time <= 0 || finished) {
+            pcb->remaining_time = 0;
+            pcb->state = FINISHED;
+            pthread_cond_broadcast(&pcb->cv);
+            pthread_mutex_unlock(&pcb->mutex);
+
+            adiciona_log(context->log,
+                         "[PRIORITY] Processo PID %d finalizado\n",
+                         pcb->pid);
+            finaliza_execucao_processo(context);
+            return;
+        }
+
+        /*
+         * A preempcao por prioridade so acontece ao final do quantum.
+         * Se chegou processo com prioridade numericamente menor, o atual
+         * volta para READY e retorna ao fim da fila.
+         */
+        if (existe_prioridade_maior_fila_prontos(&context->ready_queue,
+                                                 pcb->priority)) {
+            pcb->state = READY;
+            pthread_cond_broadcast(&pcb->cv);
+            pthread_mutex_unlock(&pcb->mutex);
+
+            if (reenfileira_processo_pronto(context, pcb) != 0) {
+                finaliza_processo_apos_falha_enfileirar(pcb);
+                adiciona_log(context->log,
+                             "[ERRO] Falha ao reinserir processo PID %d "
+                             "na fila\n",
+                             pcb->pid);
+            }
+
+            return;
+        }
+
+        pthread_mutex_unlock(&pcb->mutex);
+    }
+}
+
 void *executa_escalonador(void *arg)
 {
     SchedulerArgs *scheduler_args = (SchedulerArgs *)arg;
     SchedulerContext *context = scheduler_args->context;
 
     if ((context->policy != POLICY_FCFS &&
-         context->policy != POLICY_ROUND_ROBIN) ||
+         context->policy != POLICY_ROUND_ROBIN &&
+         context->policy != POLICY_PRIORITY_PREEMPTIVE) ||
         context->cpu_count != 1) {
         adiciona_log(context->log,
-                   "[ERRO] Esta etapa implementa apenas FCFS/RR "
+                   "[ERRO] Esta etapa implementa apenas FCFS/RR/PRIORITY "
                    "monoprocessador\n");
         marca_gerador_finalizado(context);
         return NULL;
@@ -361,8 +443,10 @@ void *executa_escalonador(void *arg)
 
         if (context->policy == POLICY_FCFS) {
             executa_processo_fcfs(context, next);
-        } else {
+        } else if (context->policy == POLICY_ROUND_ROBIN) {
             executa_processo_round_robin(context, next);
+        } else {
+            executa_processo_prioridade(context, next);
         }
     }
 

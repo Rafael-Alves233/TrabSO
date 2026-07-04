@@ -12,7 +12,8 @@ static PCB *remove_no_indice_sem_travar(ReadyQueue *queue, int offset)
 {
     PCB *removed = queue->items[indice_fisico(queue, offset)];
 
-    for (int i = offset; i < queue->size - 1; i++) {
+    for (int i = offset; i < queue->size - 1; i++)
+    {
         queue->items[indice_fisico(queue, i)] =
             queue->items[indice_fisico(queue, i + 1)];
     }
@@ -20,7 +21,8 @@ static PCB *remove_no_indice_sem_travar(ReadyQueue *queue, int offset)
     queue->items[indice_fisico(queue, queue->size - 1)] = NULL;
     queue->size--;
 
-    if (queue->size == 0) {
+    if (queue->size == 0)
+    {
         queue->front = 0;
     }
 
@@ -29,12 +31,14 @@ static PCB *remove_no_indice_sem_travar(ReadyQueue *queue, int offset)
 
 int inicializa_fila_prontos(ReadyQueue *queue, int capacity)
 {
-    if (queue == NULL || capacity <= 0) {
+    if (queue == NULL || capacity <= 0)
+    {
         return -1;
     }
 
     queue->items = calloc((size_t)capacity, sizeof(PCB *));
-    if (queue->items == NULL) {
+    if (queue->items == NULL)
+    {
         return -1;
     }
 
@@ -42,7 +46,8 @@ int inicializa_fila_prontos(ReadyQueue *queue, int capacity)
     queue->front = 0;
     queue->size = 0;
 
-    if (pthread_mutex_init(&queue->mutex, NULL) != 0) {
+    if (pthread_mutex_init(&queue->mutex, NULL) != 0)
+    {
         free(queue->items);
         queue->items = NULL;
         return -1;
@@ -53,7 +58,8 @@ int inicializa_fila_prontos(ReadyQueue *queue, int capacity)
 
 void destroi_fila_prontos(ReadyQueue *queue)
 {
-    if (queue == NULL) {
+    if (queue == NULL)
+    {
         return;
     }
 
@@ -63,13 +69,15 @@ void destroi_fila_prontos(ReadyQueue *queue)
 
 int insere_fila_prontos(ReadyQueue *queue, PCB *pcb)
 {
-    if (queue == NULL || pcb == NULL) {
+    if (queue == NULL || pcb == NULL)
+    {
         return -1;
     }
 
     pthread_mutex_lock(&queue->mutex);
 
-    if (queue->size == queue->capacity) {
+    if (queue->size == queue->capacity)
+    {
         pthread_mutex_unlock(&queue->mutex);
         return -1;
     }
@@ -84,13 +92,15 @@ int insere_fila_prontos(ReadyQueue *queue, PCB *pcb)
 
 PCB *remove_inicio_fila_prontos(ReadyQueue *queue)
 {
-    if (queue == NULL) {
+    if (queue == NULL)
+    {
         return NULL;
     }
 
     pthread_mutex_lock(&queue->mutex);
 
-    if (queue->size == 0) {
+    if (queue->size == 0)
+    {
         pthread_mutex_unlock(&queue->mutex);
         return NULL;
     }
@@ -100,7 +110,8 @@ PCB *remove_inicio_fila_prontos(ReadyQueue *queue)
     queue->front = (queue->front + 1) % queue->capacity;
     queue->size--;
 
-    if (queue->size == 0) {
+    if (queue->size == 0)
+    {
         queue->front = 0;
     }
 
@@ -110,7 +121,8 @@ PCB *remove_inicio_fila_prontos(ReadyQueue *queue)
 
 bool fila_prontos_vazia(ReadyQueue *queue)
 {
-    if (queue == NULL) {
+    if (queue == NULL)
+    {
         return true;
     }
 
@@ -123,13 +135,15 @@ bool fila_prontos_vazia(ReadyQueue *queue)
 
 PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
 {
-    if (queue == NULL) {
+    if (queue == NULL)
+    {
         return NULL;
     }
 
     pthread_mutex_lock(&queue->mutex);
 
-    if (queue->size == 0) {
+    if (queue->size == 0)
+    {
         pthread_mutex_unlock(&queue->mutex);
         return NULL;
     }
@@ -138,10 +152,12 @@ PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
     int best_priority = queue->items[queue->front]->priority;
 
     /* Menor numero representa maior prioridade. Empates preservam FCFS. */
-    for (int i = 1; i < queue->size; i++) {
+    for (int i = 1; i < queue->size; i++)
+    {
         PCB *candidate = queue->items[indice_fisico(queue, i)];
 
-        if (candidate->priority < best_priority) {
+        if (candidate->priority < best_priority)
+        {
             best_priority = candidate->priority;
             best_offset = i;
         }
@@ -153,16 +169,43 @@ PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
     return removed;
 }
 
+bool existe_prioridade_maior_fila_prontos(ReadyQueue *queue, int priority)
+{
+    if (queue == NULL)
+    {
+        return false;
+    }
+
+    pthread_mutex_lock(&queue->mutex);
+
+    for (int i = 0; i < queue->size; i++)
+    {
+        PCB *candidate = queue->items[indice_fisico(queue, i)];
+
+        if (candidate->priority < priority)
+        {
+            pthread_mutex_unlock(&queue->mutex);
+            return true;
+        }
+    }
+
+    pthread_mutex_unlock(&queue->mutex);
+    return false;
+}
+
 int remove_pcb_fila_prontos(ReadyQueue *queue, PCB *pcb)
 {
-    if (queue == NULL || pcb == NULL) {
+    if (queue == NULL || pcb == NULL)
+    {
         return -1;
     }
 
     pthread_mutex_lock(&queue->mutex);
 
-    for (int i = 0; i < queue->size; i++) {
-        if (queue->items[indice_fisico(queue, i)] == pcb) {
+    for (int i = 0; i < queue->size; i++)
+    {
+        if (queue->items[indice_fisico(queue, i)] == pcb)
+        {
             remove_no_indice_sem_travar(queue, i);
             pthread_mutex_unlock(&queue->mutex);
             return 0;

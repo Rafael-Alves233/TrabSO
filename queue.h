@@ -6,7 +6,8 @@
 
 #include "pcb.h"
 
-typedef struct {
+typedef struct
+{
     /* Fila circular de PCBs prontos; todas as operacoes publicas sao thread-safe. */
     PCB **items;
     int capacity;
@@ -21,6 +22,7 @@ int insere_fila_prontos(ReadyQueue *queue, PCB *pcb);
 PCB *remove_inicio_fila_prontos(ReadyQueue *queue);
 bool fila_prontos_vazia(ReadyQueue *queue);
 PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue);
+bool existe_prioridade_maior_fila_prontos(ReadyQueue *queue, int priority);
 int remove_pcb_fila_prontos(ReadyQueue *queue, PCB *pcb);
 
 #endif
