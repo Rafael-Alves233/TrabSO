@@ -4,6 +4,10 @@
 
 #define SCHEDULER_POLL_INTERVAL_MS 5
 
+/*
+ * Usada em caminhos de erro: acorda as threads do processo e impede que elas
+ * fiquem bloqueadas para sempre esperando serem escalonadas.
+ */
 static void finaliza_processo_apos_falha_enfileirar(PCB *pcb)
 {
     pthread_mutex_lock(&pcb->mutex);
@@ -30,6 +34,7 @@ int inicializa_escalonador_contexto(SchedulerContext *context, PCB *processes,
     context->clock = clock;
     context->generator_done = false;
     context->running_processes = 0;
+    context->log_final_registrado = false;
 
     if (inicializa_fila_prontos(&context->ready_queue, process_count) != 0) {
         return -1;
@@ -62,6 +67,10 @@ void destroi_escalonador_contexto(SchedulerContext *context)
 
 void marca_gerador_finalizado(SchedulerContext *context)
 {
+    /*
+     * O broadcast acorda escalonadores que estejam esperando chegada de
+     * processo. Eles reavaliam a condicao de parada protegidos pelo mutex.
+     */
     pthread_mutex_lock(&context->mutex);
     context->generator_done = true;
     pthread_cond_broadcast(&context->cv);
@@ -84,6 +93,10 @@ static int enfileira_processo_chegado(SchedulerContext *context, PCB *pcb)
 
     pthread_mutex_lock(&context->mutex);
 
+    /*
+     * A insercao e o broadcast ficam juntos para que um escalonador acordado
+     * ja enxergue o processo na fila compartilhada.
+     */
     if (insere_fila_prontos(&context->ready_queue, pcb) != 0) {
         pthread_mutex_unlock(&context->mutex);
         finaliza_processo_apos_falha_enfileirar(pcb);
@@ -164,11 +177,12 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
     pthread_mutex_lock(&context->mutex);
 
     /*
-     * Enquanto nao houver processo pronto e o gerador ainda puder criar novos
-     * processos, o escalonador dorme na condition variable global.
+     * O escalonador dorme se a fila esta vazia, mas ainda existe chance de
+     * trabalho futuro: o gerador pode criar novos processos ou outro
+     * processador pode reenfileirar um processo apos quantum/preempcao.
      */
     while (fila_prontos_vazia(&context->ready_queue) &&
-           !context->generator_done) {
+           (!context->generator_done || context->running_processes > 0)) {
         pthread_cond_wait(&context->cv, &context->mutex);
     }
 
@@ -180,6 +194,10 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
 
     PCB *pcb = NULL;
 
+    /*
+     * A escolha do proximo processo fica concentrada aqui. FCFS e RR removem
+     * o inicio da fila; prioridade procura o READY de menor numero.
+     */
     if (context->policy == POLICY_PRIORITY_PREEMPTIVE) {
         pcb = remove_maior_prioridade_fila_prontos(&context->ready_queue);
     } else {
@@ -187,6 +205,10 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
     }
 
     if (pcb != NULL) {
+        /*
+         * Conta processos entregues a algum processador logico. Esse contador
+         * participa da condicao de encerramento no modo multiprocessador.
+         */
         context->running_processes++;
     }
 
@@ -196,6 +218,10 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
 
 static void finaliza_execucao_processo(SchedulerContext *context)
 {
+    /*
+     * Ao finalizar, liberamos uma vaga de CPU e acordamos quem pode estar
+     * esperando a simulacao realmente terminar.
+     */
     pthread_mutex_lock(&context->mutex);
     context->running_processes--;
     pthread_cond_broadcast(&context->cv);
@@ -206,6 +232,10 @@ static int reenfileira_processo_pronto(SchedulerContext *context, PCB *pcb)
 {
     pthread_mutex_lock(&context->mutex);
 
+    /*
+     * O processo volta para READY e deixa de ocupar CPU na mesma regiao
+     * critica, evitando que outro escalonador veja um estado intermediario.
+     */
     int result = insere_fila_prontos(&context->ready_queue, pcb);
     context->running_processes--;
     pthread_cond_broadcast(&context->cv);
@@ -215,15 +245,84 @@ static int reenfileira_processo_pronto(SchedulerContext *context, PCB *pcb)
     return result;
 }
 
-static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb)
+static void adiciona_log_execucao_fcfs(SchedulerContext *context, PCB *pcb,
+                                       int cpu_id)
+{
+    if (context->cpu_count > 1) {
+        adiciona_log(context->log,
+                   "[FCFS] Executando processo PID %d // processador %d\n",
+                   pcb->pid, cpu_id);
+        return;
+    }
+
+    adiciona_log(context->log, "[FCFS] Executando processo PID %d\n",
+               pcb->pid);
+}
+
+static void adiciona_log_execucao_round_robin(SchedulerContext *context,
+                                              PCB *pcb, int cpu_id)
+{
+    if (context->cpu_count > 1) {
+        adiciona_log(context->log,
+                   "[RR] Executando processo PID %d com quantum %dms "
+                   "// processador %d\n",
+                   pcb->pid, ROUND_ROBIN_QUANTUM_MS, cpu_id);
+        return;
+    }
+
+    adiciona_log(context->log,
+               "[RR] Executando processo PID %d com quantum %dms\n",
+               pcb->pid, ROUND_ROBIN_QUANTUM_MS);
+}
+
+static void adiciona_log_execucao_prioridade(SchedulerContext *context,
+                                             PCB *pcb, int cpu_id)
+{
+    if (context->cpu_count > 1) {
+        adiciona_log(context->log,
+                     "[PRIORITY] Executando processo PID %d prioridade %d "
+                     "// processador %d\n",
+                     pcb->pid, pcb->priority, cpu_id);
+        return;
+    }
+
+    adiciona_log(context->log,
+                 "[PRIORITY] Executando processo PID %d prioridade %d \n",
+                 pcb->pid, pcb->priority);
+}
+
+static void registra_fim_escalonador(SchedulerContext *context)
+{
+    bool deve_logar = false;
+
+    /*
+     * No multiprocessador, as duas threads podem chegar ao fim quase juntas.
+     * O mutex garante que somente uma registre a mensagem final.
+     */
+    pthread_mutex_lock(&context->mutex);
+
+    if (!context->log_final_registrado) {
+        context->log_final_registrado = true;
+        deve_logar = true;
+    }
+
+    pthread_mutex_unlock(&context->mutex);
+
+    if (deve_logar) {
+        adiciona_log(context->log,
+                   "Escalonador terminou execução de todos processos\n");
+    }
+}
+
+static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb,
+                                  int cpu_id)
 {
     pthread_mutex_lock(&pcb->mutex);
 
     if (pcb->state != FINISHED) {
         /* FCFS nao preempta: o processo fica RUNNING ate terminar. */
         pcb->state = RUNNING;
-        adiciona_log(context->log, "[FCFS] Executando processo PID %d\n",
-                   pcb->pid);
+        adiciona_log_execucao_fcfs(context, pcb, cpu_id);
         pthread_cond_broadcast(&pcb->cv);
     }
 
@@ -248,6 +347,10 @@ static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
         target_work = ROUND_ROBIN_QUANTUM_MS;
     }
 
+    /*
+     * O escalonador observa o PCB em intervalos pequenos. O trabalho real e
+     * descontado pelas threads do processo, sempre protegidas pelo mutex dele.
+     */
     while (true) {
         int remaining = 0;
 
@@ -282,7 +385,8 @@ static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
     return finished;
 }
 
-static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb)
+static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb,
+                                         int cpu_id)
 {
     int start_remaining = 0;
 
@@ -291,9 +395,7 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb)
     if (pcb->state != FINISHED) {
         pcb->state = RUNNING;
         start_remaining = pcb->remaining_time;
-        adiciona_log(context->log,
-                   "[RR] Executando processo PID %d com quantum %dms\n",
-                   pcb->pid, ROUND_ROBIN_QUANTUM_MS);
+        adiciona_log_execucao_round_robin(context, pcb, cpu_id);
         pthread_cond_broadcast(&pcb->cv);
     }
 
@@ -342,10 +444,15 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb)
     }
 }
 
-static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb)
+static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
+                                        int cpu_id)
 {
     bool logou_execucao = false;
 
+    /*
+     * Se nenhum processo mais prioritario chegar, o mesmo PCB continua
+     * ocupando a CPU por novos quanta sem voltar para a fila.
+     */
     while (true) {
         int start_remaining = 0;
         bool finished = false;
@@ -357,10 +464,7 @@ static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb)
             start_remaining = pcb->remaining_time;
 
             if (!logou_execucao) {
-                adiciona_log(context->log,
-                             "[PRIORITY] Executando processo PID %d "
-                             "prioridade %d \n",
-                             pcb->pid, pcb->priority);
+                adiciona_log_execucao_prioridade(context, pcb, cpu_id);
                 logou_execucao = true;
             }
 
@@ -420,20 +524,22 @@ void *executa_escalonador(void *arg)
 {
     SchedulerArgs *scheduler_args = (SchedulerArgs *)arg;
     SchedulerContext *context = scheduler_args->context;
+    int cpu_id = scheduler_args->cpu_id;
 
     if ((context->policy != POLICY_FCFS &&
          context->policy != POLICY_ROUND_ROBIN &&
          context->policy != POLICY_PRIORITY_PREEMPTIVE) ||
-        context->cpu_count != 1) {
+        (context->cpu_count != 1 && context->cpu_count != 2)) {
         adiciona_log(context->log,
-                   "[ERRO] Esta etapa implementa apenas FCFS/RR/PRIORITY "
-                   "monoprocessador\n");
+                   "[ERRO] Quantidade de processadores invalida\n");
         marca_gerador_finalizado(context);
         return NULL;
     }
 
-    (void)scheduler_args->cpu_id;
-
+    /*
+     * Loop principal do processador logico: pega um PCB pronto, aplica a
+     * politica escolhida e volta a procurar trabalho ate a simulacao acabar.
+     */
     while (true) {
         PCB *next = aguarda_proximo_processo(context);
 
@@ -442,16 +548,15 @@ void *executa_escalonador(void *arg)
         }
 
         if (context->policy == POLICY_FCFS) {
-            executa_processo_fcfs(context, next);
+            executa_processo_fcfs(context, next, cpu_id);
         } else if (context->policy == POLICY_ROUND_ROBIN) {
-            executa_processo_round_robin(context, next);
+            executa_processo_round_robin(context, next, cpu_id);
         } else {
-            executa_processo_prioridade(context, next);
+            executa_processo_prioridade(context, next, cpu_id);
         }
     }
 
-    adiciona_log(context->log,
-               "Escalonador terminou execução de todos processos\n");
+    registra_fim_escalonador(context);
 
     return NULL;
 }

@@ -11,14 +11,17 @@
 #endif
 
 #define LOG_FILE_NAME "log_execucao_minikernel.txt"
+#define MAX_CPU_COUNT 2
 
 static void destroi_processos(PCB *processes, int count)
 {
-    if (processes == NULL) {
+    if (processes == NULL)
+    {
         return;
     }
 
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < count; i++)
+    {
         aguarda_threads_pcb(&processes[i]);
         destroi_pcb(&processes[i]);
     }
@@ -27,24 +30,27 @@ static void destroi_processos(PCB *processes, int count)
 }
 
 static int le_arquivo_entrada(const char *path, PCB **processes_out,
-                           int *process_count_out,
-                           SchedulingPolicy *policy_out, LogBuffer *log)
+                              int *process_count_out,
+                              SchedulingPolicy *policy_out, LogBuffer *log)
 {
     FILE *input = fopen(path, "r");
-    if (input == NULL) {
+    if (input == NULL)
+    {
         adiciona_log(log, "[ERRO] Nao foi possivel abrir arquivo de entrada\n");
         return -1;
     }
 
     int process_count = 0;
-    if (fscanf(input, "%d", &process_count) != 1 || process_count <= 0) {
+    if (fscanf(input, "%d", &process_count) != 1 || process_count <= 0)
+    {
         fclose(input);
         adiciona_log(log, "[ERRO] Quantidade de processos invalida\n");
         return -1;
     }
 
     PCB *processes = calloc((size_t)process_count, sizeof(PCB));
-    if (processes == NULL) {
+    if (processes == NULL)
+    {
         fclose(input);
         adiciona_log(log, "[ERRO] Falha de memoria ao criar PCBs\n");
         return -1;
@@ -52,7 +58,8 @@ static int le_arquivo_entrada(const char *path, PCB **processes_out,
 
     int initialized = 0;
 
-    for (int i = 0; i < process_count; i++) {
+    for (int i = 0; i < process_count; i++)
+    {
         int process_len = 0;
         int priority = 0;
         int num_threads = 0;
@@ -61,20 +68,22 @@ static int le_arquivo_entrada(const char *path, PCB **processes_out,
         if (fscanf(input, "%d", &process_len) != 1 ||
             fscanf(input, "%d", &priority) != 1 ||
             fscanf(input, "%d", &num_threads) != 1 ||
-            fscanf(input, "%d", &start_time) != 1) {
+            fscanf(input, "%d", &start_time) != 1)
+        {
             fclose(input);
             destroi_processos(processes, initialized);
             adiciona_log(log, "[ERRO] Entrada incompleta para processo %d\n",
-                       i + 1);
+                         i + 1);
             return -1;
         }
 
         if (inicializa_pcb(&processes[i], i + 1, process_len, priority, num_threads,
-                     start_time) != 0) {
+                           start_time) != 0)
+        {
             fclose(input);
             destroi_processos(processes, initialized);
             adiciona_log(log, "[ERRO] Dados invalidos para processo %d\n",
-                       i + 1);
+                         i + 1);
             return -1;
         }
 
@@ -84,7 +93,8 @@ static int le_arquivo_entrada(const char *path, PCB **processes_out,
     int policy_value = 0;
     if (fscanf(input, "%d", &policy_value) != 1 ||
         policy_value < POLICY_FCFS ||
-        policy_value > POLICY_PRIORITY_PREEMPTIVE) {
+        policy_value > POLICY_PRIORITY_PREEMPTIVE)
+    {
         fclose(input);
         destroi_processos(processes, initialized);
         adiciona_log(log, "[ERRO] Politica de escalonamento invalida\n");
@@ -100,59 +110,104 @@ static int le_arquivo_entrada(const char *path, PCB **processes_out,
 }
 
 static int executa_kernel(PCB *processes, int process_count,
-                      SchedulingPolicy policy, LogBuffer *log)
+                          SchedulingPolicy policy, LogBuffer *log)
 {
     SimulationClock clock;
     SchedulerContext context;
     pthread_t generator_thread;
-    pthread_t scheduler_thread;
+    pthread_t scheduler_threads[MAX_CPU_COUNT];
     GeneratorArgs generator_args;
-    SchedulerArgs scheduler_args;
+    SchedulerArgs scheduler_args[MAX_CPU_COUNT];
+    /* Usado para dar join apenas nas threads que foram criadas com sucesso. */
+    int schedulers_created = 0;
 
     /*
-     * Guard rail temporario desta etapa: impede que uma politica ainda nao
-     * implementada crie threads que ficariam bloqueadas.
+     * O trabalho exige um alvo monoprocessador e outro multiprocessador com
+     * dois processadores logicos. Outros valores de CPU_COUNT sao rejeitados.
      */
     if ((policy != POLICY_FCFS &&
          policy != POLICY_ROUND_ROBIN &&
          policy != POLICY_PRIORITY_PREEMPTIVE) ||
-        CPU_COUNT != 1) {
+        CPU_COUNT < 1 ||
+        CPU_COUNT > MAX_CPU_COUNT)
+    {
         adiciona_log(log,
-                   "[ERRO] Esta etapa implementa apenas FCFS/RR/PRIORITY "
-                   "monoprocessador\n");
+                     "[ERRO] Quantidade de processadores invalida\n");
         return -1;
     }
 
     inicia_relogio(&clock);
 
     if (inicializa_escalonador_contexto(&context, processes, process_count, policy,
-                               CPU_COUNT, log, &clock) != 0) {
+                                        CPU_COUNT, log, &clock) != 0)
+    {
         adiciona_log(log, "[ERRO] Falha ao inicializar escalonador\n");
         return -1;
     }
 
     generator_args.context = &context;
-    scheduler_args.context = &context;
-    scheduler_args.cpu_id = 1;
 
-    if (pthread_create(&scheduler_thread, NULL, executa_escalonador,
-                       &scheduler_args) != 0) {
-        destroi_escalonador_contexto(&context);
-        adiciona_log(log, "[ERRO] Falha ao criar thread escalonadora\n");
-        return -1;
+    /*
+     * Cada thread escalonadora representa um processador logico. No alvo
+     * monoprocessador este laco cria uma thread; no multiprocessador, duas.
+     */
+    for (int i = 0; i < CPU_COUNT; i++)
+    {
+        scheduler_args[i].context = &context;
+        scheduler_args[i].cpu_id = i;
+
+        if (pthread_create(&scheduler_threads[i], NULL, executa_escalonador,
+                           &scheduler_args[i]) != 0)
+        {
+            /*
+             * Se uma criacao falhar no meio do caminho, avisamos os
+             * escalonadores ja criados para que saiam da espera.
+             */
+            marca_gerador_finalizado(&context);
+
+            for (int j = 0; j < schedulers_created; j++)
+            {
+                pthread_join(scheduler_threads[j], NULL);
+            }
+
+            destroi_escalonador_contexto(&context);
+            adiciona_log(log, "[ERRO] Falha ao criar thread escalonadora\n");
+            return -1;
+        }
+
+        schedulers_created++;
     }
 
+    /*
+     * O gerador pode iniciar depois dos escalonadores porque eles ficam
+     * bloqueados na condition variable ate algum processo chegar.
+     */
     if (pthread_create(&generator_thread, NULL, executa_gerador_processos,
-                       &generator_args) != 0) {
+                       &generator_args) != 0)
+    {
         marca_gerador_finalizado(&context);
-        pthread_join(scheduler_thread, NULL);
+
+        for (int i = 0; i < schedulers_created; i++)
+        {
+            pthread_join(scheduler_threads[i], NULL);
+        }
+
         destroi_escalonador_contexto(&context);
         adiciona_log(log, "[ERRO] Falha ao criar thread geradora\n");
         return -1;
     }
 
+    /*
+     * Primeiro esperamos o gerador terminar de criar todos os processos.
+     * Depois esperamos os escalonadores consumirem tudo que ainda restou.
+     */
     pthread_join(generator_thread, NULL);
-    pthread_join(scheduler_thread, NULL);
+
+    for (int i = 0; i < schedulers_created; i++)
+    {
+        pthread_join(scheduler_threads[i], NULL);
+    }
+
     destroi_escalonador_contexto(&context);
 
     return 0;
@@ -166,7 +221,8 @@ int main(int argc, char *argv[])
      * O programa nao imprime no terminal. Ate erros de uso sao registrados
      * no arquivo de log ao final da execucao.
      */
-    if (inicializa_log(&log) != 0) {
+    if (inicializa_log(&log) != 0)
+    {
         return 1;
     }
 
@@ -175,19 +231,25 @@ int main(int argc, char *argv[])
     SchedulingPolicy policy = POLICY_FCFS;
     int exit_code = 0;
 
-    if (argc != 2) {
+    if (argc != 2)
+    {
         adiciona_log(&log, "[ERRO] Uso esperado: ./trabSO entrada.txt\n");
         exit_code = 1;
-    } else if (le_arquivo_entrada(argv[1], &processes, &process_count, &policy,
-                               &log) != 0) {
+    }
+    else if (le_arquivo_entrada(argv[1], &processes, &process_count, &policy,
+                                &log) != 0)
+    {
         exit_code = 1;
-    } else if (executa_kernel(processes, process_count, policy, &log) != 0) {
+    }
+    else if (executa_kernel(processes, process_count, policy, &log) != 0)
+    {
         exit_code = 1;
     }
 
     destroi_processos(processes, process_count);
 
-    if (salva_log_em_arquivo(&log, LOG_FILE_NAME) != 0) {
+    if (salva_log_em_arquivo(&log, LOG_FILE_NAME) != 0)
+    {
         exit_code = 1;
     }
 

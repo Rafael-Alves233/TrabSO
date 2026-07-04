@@ -34,6 +34,8 @@ typedef struct {
     pthread_cond_t cv;
     bool generator_done;
     int running_processes;
+    /* Impede que duas threads escalonadoras escrevam o log final duplicado. */
+    bool log_final_registrado;
 } SchedulerContext;
 
 typedef struct {

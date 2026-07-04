@@ -4,10 +4,14 @@
 
 static int indice_fisico(const ReadyQueue *queue, int offset)
 {
+    /* Converte posicao logica da fila circular para indice do vetor. */
     return (queue->front + offset) % queue->capacity;
 }
 
-/* Remove assumindo que o mutex da fila ja esta travado pelo chamador. */
+/*
+ * Remove assumindo que o mutex da fila ja esta travado pelo chamador.
+ * Os elementos posteriores sao deslocados para preservar a ordem relativa.
+ */
 static PCB *remove_no_indice_sem_travar(ReadyQueue *queue, int offset)
 {
     PCB *removed = queue->items[indice_fisico(queue, offset)];
@@ -151,7 +155,10 @@ PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
     int best_offset = 0;
     int best_priority = queue->items[queue->front]->priority;
 
-    /* Menor numero representa maior prioridade. Empates preservam FCFS. */
+    /*
+     * Menor numero representa maior prioridade. Em caso de empate, mantemos
+     * o primeiro encontrado para preservar a ordem de chegada.
+     */
     for (int i = 1; i < queue->size; i++)
     {
         PCB *candidate = queue->items[indice_fisico(queue, i)];
@@ -178,6 +185,10 @@ bool existe_prioridade_maior_fila_prontos(ReadyQueue *queue, int priority)
 
     pthread_mutex_lock(&queue->mutex);
 
+    /*
+     * Usada pela prioridade preemptiva ao final do quantum: basta saber se
+     * existe alguem com prioridade numericamente menor esperando.
+     */
     for (int i = 0; i < queue->size; i++)
     {
         PCB *candidate = queue->items[indice_fisico(queue, i)];
