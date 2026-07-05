@@ -1,5 +1,4 @@
 
-build/
 *.o
 trabSO
 *pdf

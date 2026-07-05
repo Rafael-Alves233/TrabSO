@@ -30,7 +30,8 @@ Toda a saida e escrita em `log_execucao_minikernel.txt`.
 Nesta versao, a base modular esta criada e as politicas FCFS, Round Robin e
 Prioridade Preemptiva estao funcionais no modo monoprocessador. O modo
 multiprocessador cria dois escalonadores compartilhando a mesma fila de
-prontos.
+prontos e permite que processos com multiplas threads ocupem ate dois
+processadores logicos quando nao ha outro processo pronto aguardando.
 
 ## Estrutura
 

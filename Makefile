@@ -1,30 +1,27 @@
 CC := gcc
 CFLAGS := -Wall -Wextra -Werror -std=c11 -g -pthread -D_DEFAULT_SOURCE
 MODE_FLAGS ?= -DCPU_COUNT=1
-BUILD_DIR ?= build/mono
-TARGET_BIN := $(BUILD_DIR)/trabSO
 SOURCES := main.c pcb.c queue.c scheduler.c log.c time_utils.c
-OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SOURCES))
+OBJECTS := $(SOURCES:.c=.o)
 
 .DEFAULT_GOAL := monoprocessador
 
-.PHONY: monoprocessador multiprocessador trabSO clean
+.PHONY: monoprocessador multiprocessador clean
 
 monoprocessador:
-	@$(MAKE) --no-print-directory trabSO BUILD_DIR=build/mono MODE_FLAGS="-DCPU_COUNT=1"
+	@$(MAKE) --no-print-directory clean
+	@$(MAKE) --no-print-directory trabSO MODE_FLAGS="-DCPU_COUNT=1"
 
 multiprocessador:
-	@$(MAKE) --no-print-directory trabSO BUILD_DIR=build/multi MODE_FLAGS="-DCPU_COUNT=2"
+	@$(MAKE) --no-print-directory clean
+	@$(MAKE) --no-print-directory trabSO MODE_FLAGS="-DCPU_COUNT=2"
 
-trabSO: $(TARGET_BIN)
-	@cp $(TARGET_BIN) trabSO
+trabSO: $(OBJECTS)
+	@$(CC) $(CFLAGS) $(MODE_FLAGS) $(OBJECTS) -o trabSO
 
-$(TARGET_BIN): $(OBJECTS)
-	@$(CC) $(CFLAGS) $(MODE_FLAGS) $(OBJECTS) -o $@
-
-$(BUILD_DIR)/%.o: %.c
-	@mkdir -p $(dir $@)
+%.o: %.c
 	@$(CC) $(CFLAGS) $(MODE_FLAGS) -c $< -o $@
 
 clean:
-	@rm -rf build trabSO log_execucao_minikernel.txt
+	@rm -rf build
+	@rm -f $(OBJECTS) trabSO log_execucao_minikernel.txt

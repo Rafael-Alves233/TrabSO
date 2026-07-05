@@ -112,6 +112,70 @@ static int enfileira_processo_chegado(SchedulerContext *context, PCB *pcb)
     return 0;
 }
 
+static int limite_execucoes_simultaneas(const SchedulerContext *context,
+                                        const PCB *pcb)
+{
+    /*
+     * Um processo so pode usar varias CPUs se tiver varias threads. Mesmo
+     * assim, nunca pode passar da quantidade de processadores logicos.
+     */
+    int limit = pcb->num_threads;
+
+    if (limit > context->cpu_count) {
+        limit = context->cpu_count;
+    }
+
+    return limit;
+}
+
+static bool registra_slot_execucao(SchedulerContext *context, PCB *pcb,
+                                   bool somente_se_ja_estiver_rodando)
+{
+    bool registered = false;
+
+    pthread_mutex_lock(&pcb->mutex);
+
+    /*
+     * running_slots conta quantas CPUs executam este PCB especifico.
+     * running_processes conta quantas CPUs estao ocupadas no contexto global.
+     * Os dois contadores sao atualizados juntos quando uma CPU assume o PCB.
+     */
+    if (pcb->state != FINISHED &&
+        (!somente_se_ja_estiver_rodando || pcb->state == RUNNING) &&
+        pcb->running_slots < limite_execucoes_simultaneas(context, pcb)) {
+        pcb->state = RUNNING;
+        pcb->running_slots++;
+        context->running_processes++;
+        registered = true;
+    }
+
+    pthread_mutex_unlock(&pcb->mutex);
+
+    return registered;
+}
+
+static PCB *busca_processo_rodando_com_vaga(SchedulerContext *context)
+{
+    if (context->cpu_count <= 1) {
+        return NULL;
+    }
+
+    /*
+     * So usamos esta busca quando a fila de prontos esta vazia. Assim, o
+     * multiprocessador prioriza processos diferentes e so divide o mesmo PID
+     * entre CPUs quando nao ha outro processo pronto aguardando.
+     */
+    for (int i = 0; i < context->process_count; i++) {
+        PCB *candidate = &context->processes[i];
+
+        if (registra_slot_execucao(context, candidate, true)) {
+            return candidate;
+        }
+    }
+
+    return NULL;
+}
+
 void *executa_gerador_processos(void *arg)
 {
     GeneratorArgs *generator_args = (GeneratorArgs *)arg;
@@ -176,68 +240,109 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
 {
     pthread_mutex_lock(&context->mutex);
 
-    /*
-     * O escalonador dorme se a fila esta vazia, mas ainda existe chance de
-     * trabalho futuro: o gerador pode criar novos processos ou outro
-     * processador pode reenfileirar um processo apos quantum/preempcao.
-     */
-    while (fila_prontos_vazia(&context->ready_queue) &&
-           (!context->generator_done || context->running_processes > 0)) {
+    while (true) {
+        PCB *pcb = NULL;
+
+        /*
+         * A escolha do proximo processo fica concentrada aqui. FCFS e RR
+         * removem o inicio da fila; prioridade procura o READY de menor
+         * numero.
+         */
+        if (!fila_prontos_vazia(&context->ready_queue)) {
+            if (context->policy == POLICY_PRIORITY_PREEMPTIVE) {
+                pcb = remove_maior_prioridade_fila_prontos(&context->ready_queue);
+            } else {
+                pcb = remove_inicio_fila_prontos(&context->ready_queue);
+            }
+
+            if (pcb != NULL && registra_slot_execucao(context, pcb, false)) {
+                pthread_mutex_unlock(&context->mutex);
+                return pcb;
+            }
+
+            /*
+             * O PCB removido pode ter terminado ou nao ter mais slot livre
+             * em uma corrida com outro escalonador. Voltamos ao inicio do
+             * laco para avaliar novamente a fila e as condicoes de parada.
+             */
+            continue;
+        }
+
+        /*
+         * Se nao ha outro processo READY, um processador livre pode executar
+         * outra thread de um processo ja em RUNNING.
+         */
+        pcb = busca_processo_rodando_com_vaga(context);
+        if (pcb != NULL) {
+            pthread_mutex_unlock(&context->mutex);
+            return pcb;
+        }
+
+        if (context->generator_done && context->running_processes == 0) {
+            pthread_mutex_unlock(&context->mutex);
+            return NULL;
+        }
+
         pthread_cond_wait(&context->cv, &context->mutex);
     }
+}
 
-    if (fila_prontos_vazia(&context->ready_queue) &&
-        context->generator_done && context->running_processes == 0) {
-        pthread_mutex_unlock(&context->mutex);
-        return NULL;
-    }
+static int libera_slot_execucao(SchedulerContext *context, PCB *pcb,
+                                bool reenfileira_se_pronto,
+                                bool *processo_finalizado,
+                                bool *deve_logar_finalizacao)
+{
+    bool should_requeue = false;
+    int result = 0;
 
-    PCB *pcb = NULL;
+    *processo_finalizado = false;
+    *deve_logar_finalizacao = false;
+
+    pthread_mutex_lock(&context->mutex);
+    pthread_mutex_lock(&pcb->mutex);
 
     /*
-     * A escolha do proximo processo fica concentrada aqui. FCFS e RR removem
-     * o inicio da fila; prioridade procura o READY de menor numero.
+     * Um slot representa uma CPU que estava executando este processo. Se
+     * ainda houver outro slot ativo, o processo continua RUNNING; se este era
+     * o ultimo slot e o processo nao terminou, ele volta para READY.
      */
-    if (context->policy == POLICY_PRIORITY_PREEMPTIVE) {
-        pcb = remove_maior_prioridade_fila_prontos(&context->ready_queue);
-    } else {
-        pcb = remove_inicio_fila_prontos(&context->ready_queue);
+    if (pcb->running_slots > 0) {
+        pcb->running_slots--;
     }
 
-    if (pcb != NULL) {
+    if (context->running_processes > 0) {
+        context->running_processes--;
+    }
+
+    if (pcb->state == FINISHED || pcb->remaining_time <= 0) {
         /*
-         * Conta processos entregues a algum processador logico. Esse contador
-         * participa da condicao de encerramento no modo multiprocessador.
+         * Finalizacao vence qualquer outra decisao. Como mais de uma CPU pode
+         * estar saindo do mesmo PCB, finish_logged garante um unico log final.
          */
-        context->running_processes++;
+        pcb->remaining_time = 0;
+        pcb->state = FINISHED;
+        *processo_finalizado = true;
+
+        if (!pcb->finish_logged) {
+            pcb->finish_logged = true;
+            *deve_logar_finalizacao = true;
+        }
+    } else if (reenfileira_se_pronto && pcb->running_slots == 0) {
+        /*
+         * O processo so volta para READY quando a ultima CPU que executava
+         * esse PCB terminou seu quantum/preempcao.
+         */
+        pcb->state = READY;
+        should_requeue = true;
     }
 
-    pthread_mutex_unlock(&context->mutex);
-    return pcb;
-}
+    pthread_cond_broadcast(&pcb->cv);
+    pthread_mutex_unlock(&pcb->mutex);
 
-static void finaliza_execucao_processo(SchedulerContext *context)
-{
-    /*
-     * Ao finalizar, liberamos uma vaga de CPU e acordamos quem pode estar
-     * esperando a simulacao realmente terminar.
-     */
-    pthread_mutex_lock(&context->mutex);
-    context->running_processes--;
-    pthread_cond_broadcast(&context->cv);
-    pthread_mutex_unlock(&context->mutex);
-}
+    if (should_requeue) {
+        result = insere_fila_prontos(&context->ready_queue, pcb);
+    }
 
-static int reenfileira_processo_pronto(SchedulerContext *context, PCB *pcb)
-{
-    pthread_mutex_lock(&context->mutex);
-
-    /*
-     * O processo volta para READY e deixa de ocupar CPU na mesma regiao
-     * critica, evitando que outro escalonador veja um estado intermediario.
-     */
-    int result = insere_fila_prontos(&context->ready_queue, pcb);
-    context->running_processes--;
     pthread_cond_broadcast(&context->cv);
 
     pthread_mutex_unlock(&context->mutex);
@@ -317,10 +422,16 @@ static void registra_fim_escalonador(SchedulerContext *context)
 static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb,
                                   int cpu_id)
 {
+    bool processo_finalizado = false;
+    bool deve_logar_finalizacao = false;
+
     pthread_mutex_lock(&pcb->mutex);
 
     if (pcb->state != FINISHED) {
-        /* FCFS nao preempta: o processo fica RUNNING ate terminar. */
+        /*
+         * FCFS nao preempta. No multiprocessador, mais de uma CPU pode estar
+         * esperando o mesmo PCB terminar caso ele tenha multiplas threads.
+         */
         pcb->state = RUNNING;
         adiciona_log_execucao_fcfs(context, pcb, cpu_id);
         pthread_cond_broadcast(&pcb->cv);
@@ -332,8 +443,13 @@ static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb,
 
     pthread_mutex_unlock(&pcb->mutex);
 
-    adiciona_log(context->log, "[FCFS] Processo PID %d finalizado\n", pcb->pid);
-    finaliza_execucao_processo(context);
+    libera_slot_execucao(context, pcb, false, &processo_finalizado,
+                         &deve_logar_finalizacao);
+
+    if (deve_logar_finalizacao) {
+        adiciona_log(context->log, "[FCFS] Processo PID %d finalizado\n",
+                   pcb->pid);
+    }
 }
 
 static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
@@ -389,6 +505,8 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb,
                                          int cpu_id)
 {
     int start_remaining = 0;
+    bool processo_finalizado = false;
+    bool deve_logar_finalizacao = false;
 
     pthread_mutex_lock(&pcb->mutex);
 
@@ -402,41 +520,36 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb,
     pthread_mutex_unlock(&pcb->mutex);
 
     if (start_remaining <= 0) {
-        adiciona_log(context->log, "[RR] Processo PID %d finalizado\n",
-                   pcb->pid);
-        finaliza_execucao_processo(context);
+        libera_slot_execucao(context, pcb, false, &processo_finalizado,
+                             &deve_logar_finalizacao);
+
+        if (deve_logar_finalizacao) {
+            adiciona_log(context->log, "[RR] Processo PID %d finalizado\n",
+                       pcb->pid);
+        }
+
         return;
     }
 
-    bool finished =
-        aguarda_quantum_processo(context, pcb, start_remaining);
+    /*
+     * Cada CPU libera apenas o seu slot. O processo sera reenfileirado so se
+     * ainda nao terminou e se nao houver outro slot dele em execucao.
+     */
+    (void)aguarda_quantum_processo(context, pcb, start_remaining);
 
-    pthread_mutex_lock(&pcb->mutex);
+    int result = libera_slot_execucao(context, pcb, true, &processo_finalizado,
+                                      &deve_logar_finalizacao);
 
-    if (pcb->state == FINISHED || pcb->remaining_time <= 0) {
-        pcb->remaining_time = 0;
-        pcb->state = FINISHED;
-        pthread_cond_broadcast(&pcb->cv);
-        finished = true;
-    } else {
-        /*
-         * Ao fim do quantum, o processo ainda incompleto volta para READY
-         * e sera reinserido no final da fila circular.
-         */
-        pcb->state = READY;
-        pthread_cond_broadcast(&pcb->cv);
-    }
-
-    pthread_mutex_unlock(&pcb->mutex);
-
-    if (finished) {
+    if (deve_logar_finalizacao) {
         adiciona_log(context->log, "[RR] Processo PID %d finalizado\n",
                    pcb->pid);
-        finaliza_execucao_processo(context);
+    }
+
+    if (processo_finalizado) {
         return;
     }
 
-    if (reenfileira_processo_pronto(context, pcb) != 0) {
+    if (result != 0) {
         finaliza_processo_apos_falha_enfileirar(pcb);
         adiciona_log(context->log,
                    "[ERRO] Falha ao reinserir processo PID %d na fila\n",
@@ -456,6 +569,8 @@ static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
     while (true) {
         int start_remaining = 0;
         bool finished = false;
+        bool processo_finalizado = false;
+        bool deve_logar_finalizacao = false;
 
         pthread_mutex_lock(&pcb->mutex);
 
@@ -480,32 +595,42 @@ static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
         }
 
         pthread_mutex_lock(&pcb->mutex);
+        bool terminou = pcb->state == FINISHED ||
+                        pcb->remaining_time <= 0 ||
+                        finished;
+        pthread_mutex_unlock(&pcb->mutex);
 
-        if (pcb->state == FINISHED || pcb->remaining_time <= 0 || finished) {
-            pcb->remaining_time = 0;
-            pcb->state = FINISHED;
-            pthread_cond_broadcast(&pcb->cv);
-            pthread_mutex_unlock(&pcb->mutex);
+        if (terminou) {
+            libera_slot_execucao(context, pcb, false, &processo_finalizado,
+                                 &deve_logar_finalizacao);
 
-            adiciona_log(context->log,
-                         "[PRIORITY] Processo PID %d finalizado\n",
-                         pcb->pid);
-            finaliza_execucao_processo(context);
+            if (deve_logar_finalizacao) {
+                adiciona_log(context->log,
+                             "[PRIORITY] Processo PID %d finalizado\n",
+                             pcb->pid);
+            }
+
             return;
         }
 
         /*
          * A preempcao por prioridade so acontece ao final do quantum.
          * Se chegou processo com prioridade numericamente menor, o atual
-         * volta para READY e retorna ao fim da fila.
+         * volta para READY somente quando este era o ultimo slot ativo.
          */
         if (existe_prioridade_maior_fila_prontos(&context->ready_queue,
                                                  pcb->priority)) {
-            pcb->state = READY;
-            pthread_cond_broadcast(&pcb->cv);
-            pthread_mutex_unlock(&pcb->mutex);
+            int result = libera_slot_execucao(context, pcb, true,
+                                              &processo_finalizado,
+                                              &deve_logar_finalizacao);
 
-            if (reenfileira_processo_pronto(context, pcb) != 0) {
+            if (deve_logar_finalizacao) {
+                adiciona_log(context->log,
+                             "[PRIORITY] Processo PID %d finalizado\n",
+                             pcb->pid);
+            }
+
+            if (!processo_finalizado && result != 0) {
                 finaliza_processo_apos_falha_enfileirar(pcb);
                 adiciona_log(context->log,
                              "[ERRO] Falha ao reinserir processo PID %d "
@@ -515,8 +640,6 @@ static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
 
             return;
         }
-
-        pthread_mutex_unlock(&pcb->mutex);
     }
 }
 

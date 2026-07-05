@@ -33,8 +33,20 @@ struct PCB {
     /* Campos auxiliares para controlar ciclo de vida das pthreads. */
     TCB *tcbs;
     int created_threads;
+
+    /*
+     * Quantos processadores logicos estao executando este processo agora.
+     * No multiprocessador, um mesmo PID pode ocupar mais de uma CPU quando
+     * possui multiplas threads.
+     */
+    int running_slots;
     bool threads_created;
     bool threads_joined;
+
+    /*
+     * Evita que duas CPUs registrem a finalizacao do mesmo processo no log.
+     */
+    bool finish_logged;
 };
 
 int inicializa_pcb(PCB *pcb, int pid, int process_len, int priority,
