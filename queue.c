@@ -33,6 +33,10 @@ static PCB *remove_no_indice_sem_travar(ReadyQueue *queue, int offset)
     return removed;
 }
 
+/*
+ * Prepara a fila circular de prontos. A capacidade vem da quantidade total de
+ * processos, suficiente porque cada PCB aparece no maximo uma vez na fila.
+ */
 int inicializa_fila_prontos(ReadyQueue *queue, int capacity)
 {
     if (queue == NULL || capacity <= 0)
@@ -60,6 +64,10 @@ int inicializa_fila_prontos(ReadyQueue *queue, int capacity)
     return 0;
 }
 
+/*
+ * Libera a memoria da fila e destroi o mutex que protege suas operacoes
+ * publicas. Deve ser chamada apenas depois que os escalonadores terminaram.
+ */
 void destroi_fila_prontos(ReadyQueue *queue)
 {
     if (queue == NULL)
@@ -71,6 +79,10 @@ void destroi_fila_prontos(ReadyQueue *queue)
     pthread_mutex_destroy(&queue->mutex);
 }
 
+/*
+ * Insere um processo no fim logico da fila, mantendo a ordem de chegada usada
+ * por FCFS/RR e por desempate na politica de prioridade.
+ */
 int insere_fila_prontos(ReadyQueue *queue, PCB *pcb)
 {
     if (queue == NULL || pcb == NULL)
@@ -94,6 +106,10 @@ int insere_fila_prontos(ReadyQueue *queue, PCB *pcb)
     return 0;
 }
 
+/*
+ * Remove o primeiro processo pronto. Essa e a operacao basica de escolha para
+ * FCFS e Round Robin.
+ */
 PCB *remove_inicio_fila_prontos(ReadyQueue *queue)
 {
     if (queue == NULL)
@@ -123,6 +139,10 @@ PCB *remove_inicio_fila_prontos(ReadyQueue *queue)
     return removed;
 }
 
+/*
+ * Consulta se ha processos esperando sem expor os campos internos da fila para
+ * o escalonador. O resultado e protegido pelo mutex da propria fila.
+ */
 bool fila_prontos_vazia(ReadyQueue *queue)
 {
     if (queue == NULL)
@@ -137,6 +157,10 @@ bool fila_prontos_vazia(ReadyQueue *queue)
     return empty;
 }
 
+/*
+ * Escolhe e remove o processo de maior prioridade, onde o menor valor numerico
+ * representa prioridade mais alta. Empates preservam a ordem de chegada.
+ */
 PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
 {
     if (queue == NULL)
@@ -176,6 +200,11 @@ PCB *remove_maior_prioridade_fila_prontos(ReadyQueue *queue)
     return removed;
 }
 
+/*
+ * Verifica se existe algum processo pronto capaz de preemptar o processo atual
+ * na politica por prioridade. A remocao nao acontece aqui; esta funcao apenas
+ * responde a pergunta do escalonador ao final do quantum.
+ */
 bool existe_prioridade_maior_fila_prontos(ReadyQueue *queue, int priority)
 {
     if (queue == NULL)
@@ -204,6 +233,11 @@ bool existe_prioridade_maior_fila_prontos(ReadyQueue *queue, int priority)
     return false;
 }
 
+/*
+ * Remove um PCB especifico caso ele ainda esteja na fila. Fica disponivel para
+ * ajustes de escalonamento que precisem retirar um processo sem depender da
+ * posicao dele na fila circular.
+ */
 int remove_pcb_fila_prontos(ReadyQueue *queue, PCB *pcb)
 {
     if (queue == NULL || pcb == NULL)

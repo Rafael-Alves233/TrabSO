@@ -95,6 +95,11 @@ static void *executa_thread_processo(void *arg)
     return NULL;
 }
 
+/*
+ * Inicializa os dados de um processo logico. O PCB ja nasce em READY porque ele
+ * representa um processo valido da entrada, mas suas pthreads so sao criadas
+ * pelo gerador quando o tempo de chegada e atingido.
+ */
 int inicializa_pcb(PCB *pcb, int pid, int process_len, int priority,
                    int num_threads, int start_time)
 {
@@ -133,6 +138,11 @@ int inicializa_pcb(PCB *pcb, int pid, int process_len, int priority,
     return 0;
 }
 
+/*
+ * Destroi os recursos internos do PCB depois que suas threads ja terminaram.
+ * A chamada de join fica fora daqui para deixar claro o ciclo de vida:
+ * primeiro espera as pthreads, depois libera memoria e sincronizadores.
+ */
 void destroi_pcb(PCB *pcb)
 {
     if (pcb == NULL)
@@ -146,6 +156,11 @@ void destroi_pcb(PCB *pcb)
     pthread_mutex_destroy(&pcb->mutex);
 }
 
+/*
+ * Cria as threads associadas ao processo no momento da chegada. Cada thread
+ * recebe um TCB estavel, armazenado no proprio PCB, e fica bloqueada na cv ate
+ * o escalonador colocar o processo em RUNNING.
+ */
 int cria_threads_pcb(PCB *pcb)
 {
     if (pcb == NULL)
@@ -207,6 +222,11 @@ int cria_threads_pcb(PCB *pcb)
     return 0;
 }
 
+/*
+ * Faz join das threads do processo uma unica vez. Esse cuidado permite chamar a
+ * funcao nos caminhos normais e tambem nos caminhos de limpeza apos erro sem
+ * tentar dar join duas vezes na mesma pthread.
+ */
 void aguarda_threads_pcb(PCB *pcb)
 {
     if (pcb == NULL || !pcb->threads_created || pcb->threads_joined)

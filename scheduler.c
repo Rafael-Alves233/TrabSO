@@ -16,6 +16,11 @@ static void finaliza_processo_apos_falha_enfileirar(PCB *pcb)
     pthread_mutex_unlock(&pcb->mutex);
 }
 
+/*
+ * Inicializa o contexto compartilhado pelos escalonadores e pelo gerador. Esse
+ * contexto concentra a fila de prontos, a condition variable global e os
+ * contadores usados para decidir quando a simulacao pode terminar.
+ */
 int inicializa_escalonador_contexto(SchedulerContext *context, PCB *processes,
                            int process_count, SchedulingPolicy policy,
                            int cpu_count, LogBuffer *log,
@@ -54,6 +59,10 @@ int inicializa_escalonador_contexto(SchedulerContext *context, PCB *processes,
     return 0;
 }
 
+/*
+ * Destroi os sincronizadores e a fila pertencentes ao contexto do escalonador.
+ * Neste ponto, a main ja fez join no gerador e nas threads escalonadoras.
+ */
 void destroi_escalonador_contexto(SchedulerContext *context)
 {
     if (context == NULL) {
@@ -65,6 +74,10 @@ void destroi_escalonador_contexto(SchedulerContext *context)
     destroi_fila_prontos(&context->ready_queue);
 }
 
+/*
+ * Marca que nao havera novas chegadas de processos. O broadcast e necessario
+ * para acordar escalonadores que estejam dormindo aguardando trabalho.
+ */
 void marca_gerador_finalizado(SchedulerContext *context)
 {
     /*
@@ -77,6 +90,10 @@ void marca_gerador_finalizado(SchedulerContext *context)
     pthread_mutex_unlock(&context->mutex);
 }
 
+/*
+ * Materializa a chegada de um processo: cria suas threads, coloca o PCB na fila
+ * de prontos e acorda os escalonadores para que a nova opcao seja considerada.
+ */
 static int enfileira_processo_chegado(SchedulerContext *context, PCB *pcb)
 {
     /*
@@ -112,6 +129,11 @@ static int enfileira_processo_chegado(SchedulerContext *context, PCB *pcb)
     return 0;
 }
 
+/*
+ * Calcula quantas CPUs podem executar o mesmo processo ao mesmo tempo. O limite
+ * respeita tanto a quantidade de processadores logicos quanto a quantidade de
+ * threads do processo.
+ */
 static int limite_execucoes_simultaneas(const SchedulerContext *context,
                                         const PCB *pcb)
 {
@@ -128,6 +150,10 @@ static int limite_execucoes_simultaneas(const SchedulerContext *context,
     return limit;
 }
 
+/*
+ * Reserva um slot de CPU para um PCB. Em modo multiprocessador, essa funcao
+ * impede ultrapassar o limite de execucoes simultaneas do mesmo processo.
+ */
 static bool registra_slot_execucao(SchedulerContext *context, PCB *pcb,
                                    bool somente_se_ja_estiver_rodando)
 {
@@ -154,6 +180,11 @@ static bool registra_slot_execucao(SchedulerContext *context, PCB *pcb,
     return registered;
 }
 
+/*
+ * Procura um processo ja RUNNING que ainda possa usar outra CPU. Essa regra so
+ * entra quando a fila de prontos esta vazia, preservando a preferencia por PIDs
+ * diferentes no multiprocessador.
+ */
 static PCB *busca_processo_rodando_com_vaga(SchedulerContext *context)
 {
     if (context->cpu_count <= 1) {
@@ -176,6 +207,10 @@ static PCB *busca_processo_rodando_com_vaga(SchedulerContext *context)
     return NULL;
 }
 
+/*
+ * Simula a chegada dos processos de acordo com start_time. Quando um processo
+ * chega, suas threads sao criadas e ele passa a disputar CPU na fila de prontos.
+ */
 void *executa_gerador_processos(void *arg)
 {
     GeneratorArgs *generator_args = (GeneratorArgs *)arg;
@@ -236,6 +271,10 @@ void *executa_gerador_processos(void *arg)
     return NULL;
 }
 
+/*
+ * Bloqueia ate existir um processo escalonavel ou ate a simulacao estar
+ * encerrada. Tambem centraliza a escolha inicial de acordo com a politica ativa.
+ */
 static PCB *aguarda_proximo_processo(SchedulerContext *context)
 {
     pthread_mutex_lock(&context->mutex);
@@ -287,6 +326,11 @@ static PCB *aguarda_proximo_processo(SchedulerContext *context)
     }
 }
 
+/*
+ * Libera a CPU que estava executando um PCB. Dependendo do estado final, a
+ * funcao marca finalizacao, devolve o processo para READY ou apenas reduz o
+ * numero de slots ativos no multiprocessador.
+ */
 static int libera_slot_execucao(SchedulerContext *context, PCB *pcb,
                                 bool reenfileira_se_pronto,
                                 bool *processo_finalizado,
@@ -396,6 +440,10 @@ static void adiciona_log_execucao_prioridade(SchedulerContext *context,
                  pcb->pid, pcb->priority);
 }
 
+/*
+ * Registra uma unica mensagem final mesmo com dois escalonadores terminando em
+ * paralelo. Isso evita duplicidade no log do modo multiprocessador.
+ */
 static void registra_fim_escalonador(SchedulerContext *context)
 {
     bool deve_logar = false;
@@ -419,6 +467,10 @@ static void registra_fim_escalonador(SchedulerContext *context)
     }
 }
 
+/*
+ * Executa FCFS: depois que o processo assume a CPU, ele permanece RUNNING ate
+ * terminar. Nao ha quantum nem preempcao nessa politica.
+ */
 static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb,
                                   int cpu_id)
 {
@@ -452,6 +504,11 @@ static void executa_processo_fcfs(SchedulerContext *context, PCB *pcb,
     }
 }
 
+/*
+ * Espera o quantum de 500 ms observando periodicamente o PCB. As threads do
+ * processo fazem o consumo real do tempo restante; o escalonador apenas decide
+ * quando o quantum terminou ou quando o processo ja finalizou.
+ */
 static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
                                      int start_remaining)
 {
@@ -501,6 +558,10 @@ static bool aguarda_quantum_processo(SchedulerContext *context, PCB *pcb,
     return finished;
 }
 
+/*
+ * Executa uma rodada de Round Robin. Ao fim do quantum, o processo volta para a
+ * fila se ainda tiver tempo restante e nao estiver executando em outro slot.
+ */
 static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb,
                                          int cpu_id)
 {
@@ -557,6 +618,10 @@ static void executa_processo_round_robin(SchedulerContext *context, PCB *pcb,
     }
 }
 
+/*
+ * Executa prioridade preemptiva. A preempcao e avaliada apenas no fim de cada
+ * quantum; se nao houver processo mais prioritario, o PCB continua na CPU.
+ */
 static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
                                         int cpu_id)
 {
@@ -643,6 +708,10 @@ static void executa_processo_prioridade(SchedulerContext *context, PCB *pcb,
     }
 }
 
+/*
+ * Funcao principal de cada thread escalonadora. Cada instancia representa um
+ * processador logico e aplica a politica escolhida ate nao restar trabalho.
+ */
 void *executa_escalonador(void *arg)
 {
     SchedulerArgs *scheduler_args = (SchedulerArgs *)arg;

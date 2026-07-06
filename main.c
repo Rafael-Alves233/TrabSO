@@ -13,6 +13,11 @@
 #define LOG_FILE_NAME "log_execucao_minikernel.txt"
 #define MAX_CPU_COUNT 2
 
+/*
+ * Libera a lista de PCBs criada na leitura da entrada. Antes de destruir cada
+ * PCB, faz join nas threads que chegaram a ser criadas para evitar recursos
+ * pendentes e acessos a memoria ja liberada.
+ */
 static void destroi_processos(PCB *processes, int count)
 {
     if (processes == NULL)
@@ -29,6 +34,11 @@ static void destroi_processos(PCB *processes, int count)
     free(processes);
 }
 
+/*
+ * Le o arquivo no formato definido pelo enunciado, cria os PCBs com PID logico
+ * sequencial e converte a ultima linha para a politica de escalonamento usada
+ * pelo restante da simulacao.
+ */
 static int le_arquivo_entrada(const char *path, PCB **processes_out,
                               int *process_count_out,
                               SchedulingPolicy *policy_out, LogBuffer *log)
@@ -109,6 +119,11 @@ static int le_arquivo_entrada(const char *path, PCB **processes_out,
     return 0;
 }
 
+/*
+ * Orquestra uma execucao completa do mini-kernel: inicializa relogio e contexto,
+ * cria a thread geradora e as threads escalonadoras, espera todo mundo terminar
+ * e libera os recursos compartilhados do escalonador.
+ */
 static int executa_kernel(PCB *processes, int process_count,
                           SchedulingPolicy policy, LogBuffer *log)
 {
